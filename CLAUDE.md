@@ -47,12 +47,14 @@ npm install                       # CI uses: npm ci --legacy-peer-deps
 npm run lint                      # angular-eslint; template prefer-control-flow is an ERROR
 npm run format:check              # prettier (npm run format to fix)
 npm run build                     # prod build; add -- --configuration=test for the Test build
-npm test                          # Angular @angular/build:unit-test runner — NOTE: there are currently no *.spec.ts files
+npm test                          # Angular @angular/build:unit-test runner (*.spec.ts under src/)
 ```
 
 A husky `pre-commit` hook runs `lint-staged` (prettier + `eslint --fix` on staged files).
 
-There is no backend test project. There are no frontend tests yet.
+Backend integration tests are in `LeoHR.Server.IntegrationTests/` (xUnit; Postgres from Testcontainers, so Docker
+must be running, or set `LEOHR_TEST_CONNECTION_STRING`). CI runs them on merge requests:
+`dotnet test LeoHR.Server.IntegrationTests`. End-to-end Playwright tests are in `e2e/` (see `e2e/README.md`).
 
 ## Big-picture architecture
 
@@ -80,9 +82,14 @@ migration — see `LeoHR.Server/README.md`.
 ### Auth
 
 OIDC against Leobit IdentityServer (`test.identity.leobit.co` / `identity.leobit.co`). Client uses
-`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Two authorization policies:
-`Policies.Default` (the default policy) and `Policies.Manage`. Controllers are `[Authorize]`; manage-only
-actions add `[Authorize(Policy = nameof(Policies.Manage))]`.
+`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Policies live in `Shared/Extensions/Authentication/Policies.cs`; name one with
+`[Authorize(Policy = nameof(Policies.X))]`. `Default` is also the fallback: an endpoint without a rule requires
+sign-in, a public one needs `[AllowAnonymous]`.
+
+- `LeoHRManage` claim (everything except onboarding): `ManageRead`, `Manage` (write), `ManageAdmin` (read-write only).
+- `LeoHROnboarding` claim: `OnboardingWrite`, `OnboardingAdmin` (read-write only), and `OnboardingTasks` (read, **or**
+  anyone with an assigned task, so the service must limit assignees to their own tasks).
+- "The employee themself or a manager": `[OwnerOrManager]` (`ReadOnly = true` on reads) instead of a policy.
 
 ### Backend — Vertical Slice Architecture
 
@@ -154,5 +161,16 @@ LeoHR.Server/
 7. **Audited entities inherit `BaseAuditableEntity`**; never set its fields by hand.
 8. **Comments:** one line for a non-obvious *why*. Never describe UI behaviour.
 9. **HR-editable seed data** goes in raw SQL in a migration's `Up()`, not `HasData` (a later seed change overwrites HR's edits). `HasData` is only for read-only lists.
-10. **API dates are UTC `DateTime`:** every date in a response is a `DateTime` in UTC (ISO 8601 with `Z`); the client converts it to local time for display. Don't return `DateOnly`.
-11. **List endpoints are paged:** take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). Never return a bare `List<T>`.
+10. **API dates:** a moment in time is a UTC `DateTime` (ISO 8601 with `Z`), which the client converts to local time for display. A calendar day (start date, accomplished date) is a `DateOnly` (`yyyy-MM-dd`), never a timestamp, which can show as the day before. Outdated, don't copy: `PlannedActivityDto.PlannedAt` and `LevelStartDate` send a day as a `DateTime`, and `EmployeeHistoryEventDto.Date` is a `DateTime` without `Z`. When "today" means the user's day, the client sends its local date as a `DateOnly today` query parameter, marked `[BindRequired]` so a missing one is a 400 and not `0001-01-01`. Outdated, don't copy: `DateOnly.FromDateTime(DateTime.UtcNow)` as the user's today, including the fallback in `OnboardingTaskQueries.TodayFor`.
+11. **Page only lists that keep growing** (promotions, employees): take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). A list that stays small (a few dozen items) is returned as a plain `List<T>`. Some older growing lists are still unpaged (`Employees.GetActive`, `OnboardingFlows.GetAll`): don't copy them, and don't add paging to them unless a ticket asks.
+
+## Learning loop
+
+Every session starts from zero: what you learn here survives only if it is written into this repo.
+
+- If a ticket disagrees with the repo (code, docs or conventions), the ticket wins. Update the outdated text in the same change.
+- When the code for a task is done, run the `retro` skill yourself before the final summary, without being asked.
+  Run it again if the user corrects you afterwards.
+- Record the general rule, not the ticket's story. Replace outdated text instead of adding next to it. One fact, one place.
+- Prefer a lint rule or test over prose when the rule can be checked by a machine.
+- End your final summary with what you had to assume and which docs you changed.

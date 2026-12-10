@@ -109,7 +109,7 @@ At our size it adds ceremony without value. Everything that isn't a feature slic
 ```csharp
 public interface IPromotionsService
 {
-    Task<List<PromotionDto>> GetAllAsync();
+    Task<PagedResult<PromotionDto>> GetAllAsync(PromotionFilterModel filter);
     Task<PromotionDto> CreateAsync(CreatePromotionRequest request);
     Task<PromotionDetailDto?> GetDetailAsync(int id);
     Task<bool> ToggleStepAsync(int stepId, bool isDone);
@@ -122,11 +122,17 @@ public interface IPromotionsService
 public class PromotionsService(LeoHrDbContext db, IEmployeeLookup employeeLookup)
     : IPromotionsService
 {
-    public async Task<List<PromotionDto>> GetAllAsync()
+    public async Task<PagedResult<PromotionDto>> GetAllAsync(PromotionFilterModel filter)
     {
-        return await db.Promotions
+        int total = await db.Promotions.CountAsync();
+        List<PromotionDto> items = await db.Promotions
+            .OrderBy(p => p.Id)
+            .Skip((filter.PageNumber - 1) * filter.PageSize)
+            .Take(filter.PageSize)
             .Select(p => new PromotionDto(p.Id, p.FromRole, p.ToRole))
             .ToListAsync();
+
+        return new PagedResult<PromotionDto>(items, total);
     }
 
     public async Task<PromotionDto> CreateAsync(CreatePromotionRequest req)
@@ -162,7 +168,8 @@ public record CreatePromotionRequest(
 public class PromotionsController(IPromotionsService service) : ControllerBase
 {
     [HttpGet]
-    public Task<List<PromotionDto>> GetAll() => service.GetAllAsync();
+    public Task<PagedResult<PromotionDto>> GetAll([FromQuery] PromotionFilterModel filter) =>
+        service.GetAllAsync(filter);
 
     [HttpPost]
     public Task<PromotionDto> Create([FromBody] CreatePromotionRequest req) =>

@@ -29,9 +29,8 @@ new enum value needs no migration.
 
 `appsettings.{Environment}.json` is committed; `secrets.{Environment}.json` is gitignored and holds
 the TimeTracking connection string (see "Set up secrets" below). Environments are **Test** (local dev
-and the test server) and **Production**. Auth is OIDC against Leobit IdentityServer, with two
-policies: `Policies.Default` and `Policies.Manage` (manage-only controller actions add
-`[Authorize(Policy = nameof(Policies.Manage))]`).
+and the test server) and **Production**. Auth is OIDC against Leobit IdentityServer; authorization
+policies are described in [CLAUDE.md](CLAUDE.md) (Auth).
 
 ## Domain model
 
