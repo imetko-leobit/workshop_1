@@ -82,9 +82,14 @@ migration — see `LeoHR.Server/README.md`.
 ### Auth
 
 OIDC against Leobit IdentityServer (`test.identity.leobit.co` / `identity.leobit.co`). Client uses
-`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Two authorization policies:
-`Policies.Default` (the default policy) and `Policies.Manage`. Controllers are `[Authorize]`; manage-only
-actions add `[Authorize(Policy = nameof(Policies.Manage))]`.
+`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Policies live in `Shared/Extensions/Authentication/Policies.cs`; name one with
+`[Authorize(Policy = nameof(Policies.X))]`. `Default` is also the fallback: an endpoint without a rule requires
+sign-in, a public one needs `[AllowAnonymous]`.
+
+- `LeoHRManage` claim (everything except onboarding): `ManageRead`, `Manage` (write), `ManageAdmin` (read-write only).
+- `LeoHROnboarding` claim: `OnboardingWrite`, `OnboardingAdmin` (read-write only), and `OnboardingTasks` (read, **or**
+  anyone with an assigned task, so the service must limit assignees to their own tasks).
+- "The employee themself or a manager": `[OwnerOrManager]` (`ReadOnly = true` on reads) instead of a policy.
 
 ### Backend — Vertical Slice Architecture
 
@@ -156,7 +161,7 @@ LeoHR.Server/
 7. **Audited entities inherit `BaseAuditableEntity`**; never set its fields by hand.
 8. **Comments:** one line for a non-obvious *why*. Never describe UI behaviour.
 9. **HR-editable seed data** goes in raw SQL in a migration's `Up()`, not `HasData` (a later seed change overwrites HR's edits). `HasData` is only for read-only lists.
-10. **API dates:** a moment in time is a UTC `DateTime` (ISO 8601 with `Z`), which the client converts to local time for display. A calendar day (start date, accomplished date) is a `DateOnly` (`yyyy-MM-dd`), never a timestamp, which can show as the day before. Outdated, don't copy: `PlannedActivityDto.PlannedAt` sends a day as a `DateTime`.
+10. **API dates:** a moment in time is a UTC `DateTime` (ISO 8601 with `Z`), which the client converts to local time for display. A calendar day (start date, accomplished date) is a `DateOnly` (`yyyy-MM-dd`), never a timestamp, which can show as the day before. Outdated, don't copy: `PlannedActivityDto.PlannedAt` and `LevelStartDate` send a day as a `DateTime`, and `EmployeeHistoryEventDto.Date` is a `DateTime` without `Z`. When "today" means the user's day, the client sends its local date as a `DateOnly today` query parameter, marked `[BindRequired]` so a missing one is a 400 and not `0001-01-01`. Outdated, don't copy: `DateOnly.FromDateTime(DateTime.UtcNow)` as the user's today, including the fallback in `OnboardingTaskQueries.TodayFor`.
 11. **Page only lists that keep growing** (promotions, employees): take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). A list that stays small (a few dozen items) is returned as a plain `List<T>`. Some older growing lists are still unpaged (`Employees.GetActive`, `OnboardingFlows.GetAll`): don't copy them, and don't add paging to them unless a ticket asks.
 
 ## Learning loop
