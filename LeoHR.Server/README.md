@@ -362,26 +362,73 @@ Auth: the `Integrations` policy (scope `leohr.integrations`). Slice: `Features/N
 ```
 
 Returns `202 Accepted` with no body. A repeated call sends a repeated email (no deduplication). It fails with
-`404` for an unknown employee, and with `400` when a required parameter is missing or longer than 4000 characters.
-If the email can't be sent (the template is missing, or SMTP is down) it returns `400` with a generic message and logs an error.
+`404` for an unknown or former employee, and with `400` when a required parameter is missing or longer than 4000
+characters. If the email can't be sent it logs an error and returns `503` when the mail server is unavailable,
+otherwise `400` with a generic message.
 
 Supported `eventType` values (also visible in the OpenAPI document):
 
-| `eventType` | Email | Recipients | `parameters` |
+| `eventType` | Email (HTML) | Default recipients | `parameters` |
 |---|---|---|---|
-| `EnglishLevelChanged` with `parameters` | `english_level_changed` (HTML) | To: the employee, CC: their HR manager | `currentLevel` (required), `previousLevel`, `strengths`, `improvementAreas` |
-| `EnglishLevelChanged` without `parameters` | `employee_event` | The employee's HR manager | — |
-| `EnglishGroupAssigned` | `english_group_assigned` (HTML) | The employee only | `groupName`, `schedule`, `sessionsPerWeek` (all required) |
+| `EnglishLevelChanged` | `english_level_changed` | To: the employee, CC: their HR manager | `currentLevel` (required), `previousLevel`, `strengths`, `improvementAreas`, `teacherId` |
+| `EnglishGroupAssigned` | `english_group_assigned` | The employee | `groupName`, `schedule`, `sessionsPerWeek` (required), `teacherId` |
 
+- HR can change the recipients of a template; see "Manager emails" below for how managers are found.
 - `{employeeName}` comes from the Employee API, not from the caller. Every parameter value is HTML-encoded.
 - `strengths` and `improvementAreas` are lists, one item per line (`\n`); LeoHR renders each as a `<ul>`. An empty level shows as `-`.
-- When the HR manager of an `EnglishLevelChanged` employee is missing, has no email, or matches several active employees
-  by name, the email goes to the employee without CC and a warning is logged.
-- The generic `employee_event` email (parameters `{employeeName}`, `{eventType}`, `{eventDescription}`) fails with `400`
-  when the employee has no HR manager, the HR manager's email isn't found, or the name matches several active employees.
+- `teacherId` is optional. A known teacher is used as the sender (if their address is on an allowed domain), can be
+  a recipient and, for `EnglishGroupAssigned`, fills `{teacherName}` (`TBD` otherwise).
+
+The English app (`leo-english-blazor`, a separate repo, so this can't be checked here) has no email code: it calls
+this endpoint after its own save, once, with no retry, so an email is lost if LeoHR is down. A new English email is a
+new event type and template in LeoHR. A successful send isn't logged; only failures and skipped recipients are.
 
 All templates live in `email_templates` and HR can edit them. To add an event type, add a value to `EmployeeEventType` and
 a row to the table above; it uses the generic `employee_event` email unless `NotificationsService` gives it its own.
+
+---
+
+## Employee API cache
+
+With the `EmployeeDataCache` flag on (off in Test and Development), `EmployeeApiClient` caches the whole employee list
+for `EmployeeApi:CacheExpirationMinutes`, and `EmployeeCacheRefresher` renews it at half that time. When a fetch fails,
+the last good list is served for up to 12 hours; after that, list reads throw and lookups by id return null. With the
+flag off the list is fetched once per request and there is no fallback. Either way, calling `GetAllAsync` again in the
+same request is cheap, so don't pass the list through services just to save a call.
+
+## Manager emails
+
+Managers are found by id (`ManagerId` / `HrManagerId`), never by name; names are for display, filters and the
+promotion's `HrManager` snapshot. The Employee API matches the name to an employee and leaves the id empty when it is
+ambiguous. `IEmployeeLookup.GetByIdAsync` returns active people only, so a manager who has left gets no email (use
+`GetNamesByIdsAsync` for a former employee's name). An unresolved recipient is skipped with a warning; with no To
+recipient left, the send fails with 400. Known, accepted gap: a renamed manager is missed while the HR spreadsheet
+keeps the old name.
+
+## Onboarding flow warnings
+
+Everything that says "this flow needs attention" uses `FlowWarnings.Build` with
+`OnboardingFlowData.LoadWarningContext()`; other slices count through `IOnboardingFlowWarnings`. Don't count warnings
+with a separate query, or the numbers drift apart.
+
+## `CarriedFromPromotionId` has two meanings
+
+`PromotionActivitiesService` sets it in two places:
+
+- `AddCarryOverAsync`: a **clone** of surplus points on the next promotion, always `Approved`.
+- `AdoptOrphanedAsync`: the employee's own `SelfReported` activity, moved from a finished promotion to the new one.
+
+So the flag doesn't mean "clone". An adopted activity that gets approved looks the same as a clone (same status and
+flag). Several places treat every flagged row as a clone: the employee's own activity routes don't find it (list,
+edit, self-report, approve, delete), the integration routes skip it (so they can record a second copy), the duplicate
+check ignores it, and its approval can't be reverted. Approving and removing through the promotion routes ignore the
+flag. Whether hiding an adopted activity is intended is an open question: confirm with the team.
+
+When changing this code:
+
+- A flagged row that is `SelfReported` or `Planned` is not a clone.
+- Don't block a write path on the flag alone: that blocks adopted activities too.
+- If a write makes an adopted activity editable again, clear the flag.
 
 ---
 
@@ -428,9 +475,16 @@ If/when validation becomes too complex for attributes, we'll consider FluentVali
 
 ## 11. Error handling
 
-- Throw domain-meaningful exceptions (`NotFoundException`, `FeatureDisabledException`, etc.).
-- A global exception middleware (in `Shared/`) translates them to proper HTTP responses.
-- Services return plain result types or `bool` for found/not-found flags — controllers decide the HTTP shape.
+Services return `Result`/`Result<T>` (FluentResults); controllers call `.ToActionResult()`
+(`Shared/Extensions/ResultExtensions.cs`), which picks the status code from the first error:
+
+| Error | Status |
+|---|---|
+| `NotFoundError` | 404 |
+| `ForbiddenError` | 403 |
+| `DuplicateResourceError` (`errorCode: DUPLICATE_RESOURCE`) | 409 |
+| `ServiceUnavailableError` | 503 |
+| anything else, including `BusinessRuleError` | 400 |
 
 ---
 

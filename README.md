@@ -29,9 +29,8 @@ new enum value needs no migration.
 
 `appsettings.{Environment}.json` is committed; `secrets.{Environment}.json` is gitignored and holds
 the TimeTracking connection string (see "Set up secrets" below). Environments are **Test** (local dev
-and the test server) and **Production**. Auth is OIDC against Leobit IdentityServer, with two
-policies: `Policies.Default` and `Policies.Manage` (manage-only controller actions add
-`[Authorize(Policy = nameof(Policies.Manage))]`).
+and the test server) and **Production**. Auth is OIDC against Leobit IdentityServer; the policies are in
+`LeoHR.Server/Shared/Extensions/Authentication/Policies.cs`.
 
 ## Domain model
 
@@ -63,8 +62,7 @@ next one straight away. New promotions start `InProgress`. Employees whose `Prof
 `Technology`, or whose seniority can't be read, are skipped. On the same run the job soft-deletes (`IsDeleted`)
 the open promotion of every employee who is no longer active and deletes all its activities; a query filter
 hides deleted promotions everywhere, and the promotion list and pending approvals show active employees only.
-HR can still create a promotion by hand for an employee without an open one — one the job skipped, or after
-deleting the automatic one.
+HR can still create a promotion by hand for an employee without an open one, such as one the job skipped.
 
 ### The activity window
 
@@ -80,10 +78,10 @@ When a promotion closes successfully with more approved points than required, th
 onto the next promotion as **cloned** `EmployeeActivity` rows with `CarriedFromPromotionId` set.
 These are per-promotion accounting artefacts, not activities the employee owns:
 
-- They are excluded everywhere an employee's own activities are listed or edited — the filter is
-  `CarriedFromPromotionId == null` (see `EmployeeActivitiesService`).
-- Deleting a promotion deletes its clones, so the `ON DELETE SET NULL` foreign key can't strip
-  `CarriedFromPromotionId` and turn them back into standalone activities.
+- They are excluded where an employee's own activities are listed or edited — the filter is
+  `CarriedFromPromotionId == null`.
+- The same field is also set on adopted activities, which are not clones: see "`CarriedFromPromotionId` has two
+  meanings" in [`LeoHR.Server/README.md`](LeoHR.Server/README.md).
 
 ## Prerequisites
 

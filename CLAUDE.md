@@ -47,12 +47,14 @@ npm install                       # CI uses: npm ci --legacy-peer-deps
 npm run lint                      # angular-eslint; template prefer-control-flow is an ERROR
 npm run format:check              # prettier (npm run format to fix)
 npm run build                     # prod build; add -- --configuration=test for the Test build
-npm test                          # Angular @angular/build:unit-test runner — NOTE: there are currently no *.spec.ts files
+npm test                          # Angular @angular/build:unit-test runner (*.spec.ts under src/)
 ```
 
 A husky `pre-commit` hook runs `lint-staged` (prettier + `eslint --fix` on staged files).
 
-There is no backend test project. There are no frontend tests yet.
+Backend integration tests are in `LeoHR.Server.IntegrationTests/` (xUnit): `dotnet test LeoHR.Server.IntegrationTests`.
+Postgres comes from Testcontainers, so Docker must be running, or set `LEOHR_TEST_CONNECTION_STRING`.
+End-to-end Playwright tests are in `e2e/` (see `e2e/README.md`).
 
 ## Big-picture architecture
 
@@ -80,9 +82,9 @@ migration — see `LeoHR.Server/README.md`.
 ### Auth
 
 OIDC against Leobit IdentityServer (`test.identity.leobit.co` / `identity.leobit.co`). Client uses
-`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Two authorization policies:
-`Policies.Default` (the default policy) and `Policies.Manage`. Controllers are `[Authorize]`; manage-only
-actions add `[Authorize(Policy = nameof(Policies.Manage))]`.
+`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Policies live in
+`Shared/Extensions/Authentication/Policies.cs`; name one with `[Authorize(Policy = nameof(Policies.X))]`.
+"The employee themself or a manager" is `[OwnerOrManager]` (`ReadOnly = true` on reads).
 
 ### Backend — Vertical Slice Architecture
 
@@ -90,9 +92,8 @@ One folder per feature under `Features/`, one service per feature (methods, not 
 controllers, DTO validation via `DataAnnotations`. Slices never reference each other — see rule 3 below
 and `LeoHR.Server/README.md`.
 
-> The server README's section 11 ("throw domain-meaningful exceptions") is outdated. The codebase uses the
-> **FluentResults** Results pattern (rule 6 below): services return `Result`/`Result<T>`, controllers call
-> `.ToActionResult()` from `Shared/Extensions/ResultExtensions.cs`.
+Services return `Result`/`Result<T>` (FluentResults, rule 6 below), and controllers call `.ToActionResult()` from
+`Shared/Extensions/ResultExtensions.cs`.
 
 ### Frontend structure
 
@@ -118,6 +119,11 @@ and `LeoHR.Server/README.md`.
 `wwwroot/`, so a single ASP.NET process serves both the SPA and `/api`, reverse-proxied by Nginx on EC2.
 CI fails the build on `dotnet format --verify-no-changes`.
 
+The `integration-test` job runs on merge requests, `develop` and `master`. The Production deploy waits for it,
+the Test deploy doesn't: the merge request is the gate there. It has no `retry:`, so a flaky test isn't hidden.
+It uses a Postgres service: Docker-in-Docker or a mounted Docker socket would need a runner admin change and give
+every job control of the host.
+
 ---
 
 # LeoHR — Architecture Rules
@@ -125,6 +131,9 @@ CI fails the build on `dotnet format --verify-no-changes`.
 Backend follows **Vertical Slice Architecture (VSA)** with plain controllers and **one service per feature**. No MediatR, no FluentValidation (use `DataAnnotations`), no CQRS, no per-use-case handler classes, no repository pattern.
 
 See `LeoHR.Server/README.md` for the full guide and rationale.
+
+Before changing carried-over activities, manager emails, the Employee API cache, onboarding flow warnings or
+integration events, read the matching section of `LeoHR.Server/README.md`.
 
 ## Folder layout
 
@@ -151,8 +160,24 @@ LeoHR.Server/
 4. **`Shared/`** holds cross-cutting infra (DbContexts, email, auth, Employee API) and types used by 2+ slices. Entities live in `Models/Entities/`.
 5. **Register in `Program.cs`** as `AddScoped<IXxx, XxxService>()`. Never forward a `Shared/` interface with `GetRequiredService<…Service>()`.
 6. **Results, not exceptions:** services return `Result`/`Result<T>`; controllers call `.ToActionResult()`.
+   A duplicate resource is `DuplicateResourceError` (409); any other broken business rule is `BusinessRuleError`
+   (400). Don't add another error class for 409. `OverallActiveSubmittedOnce` and `AlreadyCompletedInLevel` look like
+   duplicates but are business rules: they stay 400.
 7. **Audited entities inherit `BaseAuditableEntity`**; never set its fields by hand.
 8. **Comments:** one line for a non-obvious *why*. Never describe UI behaviour.
 9. **HR-editable seed data** goes in raw SQL in a migration's `Up()`, not `HasData` (a later seed change overwrites HR's edits). `HasData` is only for read-only lists.
-10. **API dates are UTC `DateTime`:** every date in a response is a `DateTime` in UTC (ISO 8601 with `Z`); the client converts it to local time for display. Don't return `DateOnly`.
-11. **List endpoints are paged:** take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). Never return a bare `List<T>`.
+10. **API dates:** a moment in time is a UTC `DateTime` (ISO 8601 with `Z`), which the client converts to local time;
+    a calendar day is a `DateOnly` (`yyyy-MM-dd`). A server filter or count relative to today takes the browser's
+    local date as `today=yyyy-MM-dd` and uses the server's UTC date only when it is missing, so it agrees with the
+    status pills computed in the browser. Outdated, don't copy: `PlannedActivityDto.PlannedAt`, `LevelStartDate` and
+    `EmployeeHistoryEventDto.Date` send a day as a `DateTime`.
+11. **Page only lists that keep growing** (promotions, employees): take a filter model derived from `BaseFilterModel`
+    (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). A list that stays
+    small is returned as a plain `List<T>`.
+12. **Employee data is personal data (GDPR):** never log names or emails and never put them in error messages. Treat
+    logging, exports and new endpoints as sensitive, and flag any change that widens who can see the data. Existing
+    violations, don't copy: recipient addresses logged in `SmtpHttpClient`, the full name in the duplicate-promotion
+    error in `PromotionsService`.
+13. **A .NET major upgrade includes EF Core:** move `Npgsql.EntityFrameworkCore.PostgreSQL`, `EFCore.NamingConventions`
+    and `Microsoft.EntityFrameworkCore.Tools` to the matching major in the same change, with Tools on the EF Core
+    version. A newer C# than EF Core can break queries at run time with no build warning.
